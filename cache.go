@@ -12,7 +12,7 @@ type Item[V any] struct {
 
 type Cache[K comparable, V any] struct {
 	items map[K]Item[V]
-	mtx   sync.Mutex
+	mtx   sync.RWMutex
 }
 
 func New[K comparable, V any]() *Cache[K, V] {
@@ -41,32 +41,43 @@ func (c *Cache[K, V]) Delete(key K) {
 }
 
 func (c *Cache[K, V]) Get(key K) (V, bool) {
-	c.mtx.Lock()
-	defer c.mtx.Unlock()
+	c.mtx.RLock()
+	defer c.mtx.RUnlock()
 	var zero V
 	item, exists := c.items[key]
 	if !exists {
 		return zero, false
 	}
 	if item.expires != nil && item.expires.Before(time.Now()) {
-		delete(c.items, key)
+		// Note: We cannot delete here with RLock, but that's acceptable
+		// The item will be cleaned up on next write or explicit delete
 		return zero, false
 	}
 	return item.value, true
 }
 
 func (c *Cache[K, V]) Keys() []K {
-	c.mtx.Lock()
-	defer c.mtx.Unlock()
+	c.mtx.RLock()
+	defer c.mtx.RUnlock()
+	now := time.Now()
 	keys := make([]K, 0, len(c.items))
-	for key := range c.items {
-		keys = append(keys, key)
+	for key, item := range c.items {
+		if item.expires == nil || item.expires.After(now) {
+			keys = append(keys, key)
+		}
 	}
 	return keys
 }
 
 func (c *Cache[K, V]) Len() int {
-	c.mtx.Lock()
-	defer c.mtx.Unlock()
-	return len(c.items)
+	c.mtx.RLock()
+	defer c.mtx.RUnlock()
+	now := time.Now()
+	count := 0
+	for _, item := range c.items {
+		if item.expires == nil || item.expires.After(now) {
+			count++
+		}
+	}
+	return count
 }
